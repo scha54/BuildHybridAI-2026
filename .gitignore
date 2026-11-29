@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-ssr/
+coverage/
+.env
+.env.local
+.env.*.local
+*.local
+playwright-report/
+test-results/
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

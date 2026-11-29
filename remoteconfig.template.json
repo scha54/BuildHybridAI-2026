@@ -1,0 +1,39 @@
+{
+  "parameters": {
+    "cloud_model_primary": {
+      "defaultValue": {
+        "value": "gemini-3.8-flash"
+      },
+      "description": "Primary cloud Gemini 3+ model for deep 3-futures simulation, what-if branching, and companion chat.",
+      "valueType": "STRING"
+    },
+    "cloud_model_fast": {
+      "defaultValue": {
+        "value": "gemini-3.5-flash-lite"
+      },
+      "description": "Fast cloud fallback model for lightweight extraction and summarization when on-device Gemini Nano is unavailable.",
+      "valueType": "STRING"
+    },
+    "enable_hybrid_on_device": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "description": "Whether to prefer Chrome on-device Gemini Nano via PREFER_ON_DEVICE for routine extraction and summarization.",
+      "valueType": "BOOLEAN"
+    },
+    "max_what_if_branches": {
+      "defaultValue": {
+        "value": "10"
+      },
+      "description": "Maximum recommended What-If branches per decision.",
+      "valueType": "NUMBER"
+    },
+    "companion_max_turns": {
+      "defaultValue": {
+        "value": "30"
+      },
+      "description": "Maximum message turns kept in a single companion session.",
+      "valueType": "NUMBER"
+    }
+  }
+}

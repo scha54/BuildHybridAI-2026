@@ -1,0 +1,412 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // All Doppelgänger user data is strictly scoped under /users/{uid}/...
+    // No collection allows public or cross-user reads or writes.
+    //
+    // 1. Document: users/{uid}/profile/main
+    //    Fields:
+    //      - uid: string (required, immutable, == uid)
+    //      - displayName: string (required, 1..120 chars)
+    //      - email: string (optional, valid email <= 240 chars)
+    //      - onboardingCompleted: bool (required)
+    //      - cloudConsentGranted: bool (required)
+    //      - cloudConsentUpdatedAt: string (optional, ISO date <= 64 chars)
+    //      - riskTolerance: string (required, 'conservative' | 'moderate' | 'ambitious')
+    //      - financialRunwayMonths: number (required, 0..240)
+    //      - priorities: list<string> (required, <= 12 items)
+    //      - coreValues: list<string> (required, <= 12 items)
+    //      - constraints: list<string> (required, <= 12 items)
+    //      - nonNegotiables: list<string> (required, <= 12 items)
+    //      - careerStage: string (required, <= 160 chars)
+    //      - lifeContextSummary: string (required, <= 1500 chars)
+    //      - preferredHorizon: string (required, '6m' | '1y' | '3y' | '5y')
+    //      - createdAt: string (required, immutable, ISO date <= 64 chars)
+    //      - updatedAt: string (required, ISO date <= 64 chars)
+    //      - schemaVersion: number (required, >= 1)
+    //
+    // 2. Collection: users/{uid}/decisions/{decisionId}
+    //    Fields: id, uid (immutable), title, status, isSample (optional),
+    //            input (map), preferredPath (optional), actualOutcomeSummary (optional),
+    //            inferenceMeta (optional map), createdAt (immutable), updatedAt, schemaVersion
+    //
+    // 3. Subcollection: users/{uid}/decisions/{decisionId}/scenarios/{scenarioId}
+    //    Fields: id, decisionId (immutable), uid (immutable), pathType, title, tagline,
+    //            narrativeSummary, groundedFacts, keyAssumptions, hypotheticalUpsides,
+    //            hypotheticalDownsides, opportunityCosts, secondOrderEffects,
+    //            financialImpactSummary, emotionalAndEnergyImpact, reversibilityNotes,
+    //            earlyWarningSignals, first30DaysChecklist, confidenceCaveat, milestones,
+    //            qualitativeRatings, heuristicScores, inferenceMeta (optional),
+    //            createdAt (immutable), updatedAt, schemaVersion
+    //
+    // 4. Subcollection: users/{uid}/decisions/{decisionId}/branches/{branchId}
+    //    Fields: id, decisionId (immutable), uid (immutable), title, assumptionChanged,
+    //            promptDetail, affectedPathType, impactSummary, revisedTradeOffs,
+    //            revisedRisks, revisedMitigations, heuristicDeltas, inferenceMeta (optional),
+    //            createdAt (immutable), schemaVersion
+    //
+    // 5. Subcollection: users/{uid}/decisions/{decisionId}/journal/{entryId}
+    //    Fields: id, decisionId (immutable), uid (immutable), entryType, title, content,
+    //            selectedPath (optional), confidenceLevel (optional),
+    //            createdAt (immutable), updatedAt, schemaVersion
+    //
+    // 6. Subcollection: users/{uid}/decisions/{decisionId}/conversations/{conversationId}
+    //    Fields: id, decisionId (immutable), uid (immutable), title, messages (list),
+    //            createdAt (immutable), updatedAt, schemaVersion
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidMatchesOwner(userId) {
+      return request.resource.data.uid == userId;
+    }
+
+    function uidNotModified() {
+      return request.resource.data.uid == resource.data.uid;
+    }
+
+    function createdAtUnchanged() {
+      return request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidIsoDate(val) {
+      return val is string &&
+             val.size() <= 64 &&
+             val.matches("^\\d{4}-\\d{2}-\\d{2}T.*");
+    }
+
+    function isValidList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen;
+    }
+
+    function isValidPathType(val) {
+      return val in ['safe', 'balanced', 'bold'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used on BOTH create and update)
+    // ===============================================================
+
+    function isValidProfile(data, userId) {
+      let allowedFields = [
+        'uid', 'displayName', 'email', 'onboardingCompleted',
+        'cloudConsentGranted', 'cloudConsentUpdatedAt', 'riskTolerance',
+        'financialRunwayMonths', 'priorities', 'coreValues', 'constraints',
+        'nonNegotiables', 'careerStage', 'lifeContextSummary',
+        'preferredHorizon', 'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'uid', 'displayName', 'onboardingCompleted', 'cloudConsentGranted',
+        'riskTolerance', 'financialRunwayMonths', 'priorities', 'coreValues',
+        'constraints', 'nonNegotiables', 'careerStage', 'lifeContextSummary',
+        'preferredHorizon', 'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             data.uid == userId &&
+             isNonEmptyString(data.displayName, 1, 120) &&
+             (!('email' in data) || isNonEmptyString(data.email, 3, 240)) &&
+             data.onboardingCompleted is bool &&
+             data.cloudConsentGranted is bool &&
+             (!('cloudConsentUpdatedAt' in data) || isValidIsoDate(data.cloudConsentUpdatedAt)) &&
+             data.riskTolerance in ['conservative', 'moderate', 'ambitious'] &&
+             data.financialRunwayMonths is number &&
+             data.financialRunwayMonths >= 0 &&
+             data.financialRunwayMonths <= 240 &&
+             isValidList(data.priorities, 12) &&
+             isValidList(data.coreValues, 12) &&
+             isValidList(data.constraints, 12) &&
+             isValidList(data.nonNegotiables, 12) &&
+             isBoundedString(data.careerStage, 160) &&
+             isBoundedString(data.lifeContextSummary, 1500) &&
+             data.preferredHorizon in ['6m', '1y', '3y', '5y'] &&
+             isValidIsoDate(data.createdAt) &&
+             isValidIsoDate(data.updatedAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    function isValidDecision(data, userId, decisionId) {
+      let allowedFields = [
+        'id', 'uid', 'title', 'status', 'isSample', 'input',
+        'preferredPath', 'actualOutcomeSummary', 'inferenceMeta',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'id', 'uid', 'title', 'status', 'input',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             data.id == decisionId &&
+             data.uid == userId &&
+             isNonEmptyString(data.title, 1, 180) &&
+             data.status in ['draft', 'simulating', 'completed', 'archived'] &&
+             (!('isSample' in data) || data.isSample is bool) &&
+             data.input is map &&
+             isNonEmptyString(data.input.title, 3, 180) &&
+             isNonEmptyString(data.input.decisionQuestion, 10, 500) &&
+             isNonEmptyString(data.input.currentSituation, 10, 2500) &&
+             (!('preferredPath' in data) || isValidPathType(data.preferredPath)) &&
+             (!('actualOutcomeSummary' in data) || isBoundedString(data.actualOutcomeSummary, 2000)) &&
+             (!('inferenceMeta' in data) || data.inferenceMeta is map) &&
+             isValidIsoDate(data.createdAt) &&
+             isValidIsoDate(data.updatedAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    function isValidScenario(data, userId, decisionId) {
+      let allowedFields = [
+        'id', 'decisionId', 'uid', 'pathType', 'title', 'tagline',
+        'narrativeSummary', 'groundedFacts', 'keyAssumptions',
+        'hypotheticalUpsides', 'hypotheticalDownsides', 'opportunityCosts',
+        'secondOrderEffects', 'financialImpactSummary', 'emotionalAndEnergyImpact',
+        'reversibilityNotes', 'earlyWarningSignals', 'first30DaysChecklist',
+        'confidenceCaveat', 'milestones', 'qualitativeRatings', 'heuristicScores',
+        'inferenceMeta', 'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'id', 'decisionId', 'uid', 'pathType', 'title', 'tagline',
+        'narrativeSummary', 'groundedFacts', 'keyAssumptions',
+        'hypotheticalUpsides', 'hypotheticalDownsides', 'opportunityCosts',
+        'secondOrderEffects', 'financialImpactSummary', 'emotionalAndEnergyImpact',
+        'reversibilityNotes', 'earlyWarningSignals', 'first30DaysChecklist',
+        'confidenceCaveat', 'milestones', 'qualitativeRatings', 'heuristicScores',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             isNonEmptyString(data.id, 1, 128) &&
+             data.decisionId == decisionId &&
+             data.uid == userId &&
+             isValidPathType(data.pathType) &&
+             isNonEmptyString(data.title, 2, 120) &&
+             isNonEmptyString(data.tagline, 4, 220) &&
+             isNonEmptyString(data.narrativeSummary, 20, 2000) &&
+             isValidList(data.groundedFacts, 8) &&
+             isValidList(data.keyAssumptions, 8) &&
+             isValidList(data.hypotheticalUpsides, 8) &&
+             isValidList(data.hypotheticalDownsides, 8) &&
+             isValidList(data.opportunityCosts, 6) &&
+             isValidList(data.secondOrderEffects, 6) &&
+             isNonEmptyString(data.financialImpactSummary, 5, 800) &&
+             isNonEmptyString(data.emotionalAndEnergyImpact, 5, 800) &&
+             isNonEmptyString(data.reversibilityNotes, 5, 800) &&
+             isValidList(data.earlyWarningSignals, 6) &&
+             isValidList(data.first30DaysChecklist, 8) &&
+             isNonEmptyString(data.confidenceCaveat, 5, 500) &&
+             isValidList(data.milestones, 5) &&
+             data.qualitativeRatings is map &&
+             data.heuristicScores is map &&
+             isValidIsoDate(data.createdAt) &&
+             isValidIsoDate(data.updatedAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    function isValidBranch(data, userId, decisionId, branchId) {
+      let allowedFields = [
+        'id', 'decisionId', 'uid', 'title', 'assumptionChanged',
+        'promptDetail', 'affectedPathType', 'impactSummary',
+        'revisedTradeOffs', 'revisedRisks', 'revisedMitigations',
+        'heuristicDeltas', 'inferenceMeta', 'createdAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'id', 'decisionId', 'uid', 'title', 'assumptionChanged',
+        'promptDetail', 'affectedPathType', 'impactSummary',
+        'revisedTradeOffs', 'revisedRisks', 'revisedMitigations',
+        'heuristicDeltas', 'createdAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             data.id == branchId &&
+             data.decisionId == decisionId &&
+             data.uid == userId &&
+             isNonEmptyString(data.title, 1, 140) &&
+             isNonEmptyString(data.assumptionChanged, 1, 300) &&
+             isNonEmptyString(data.promptDetail, 1, 1000) &&
+             (data.affectedPathType in ['safe', 'balanced', 'bold', 'all']) &&
+             isNonEmptyString(data.impactSummary, 1, 1500) &&
+             isValidList(data.revisedTradeOffs, 6) &&
+             isValidList(data.revisedRisks, 6) &&
+             isValidList(data.revisedMitigations, 6) &&
+             data.heuristicDeltas is map &&
+             isValidIsoDate(data.createdAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    function isValidJournalEntry(data, userId, decisionId, entryId) {
+      let allowedFields = [
+        'id', 'decisionId', 'uid', 'entryType', 'title', 'content',
+        'selectedPath', 'confidenceLevel', 'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'id', 'decisionId', 'uid', 'entryType', 'title', 'content',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             data.id == entryId &&
+             data.decisionId == decisionId &&
+             data.uid == userId &&
+             data.entryType in ['reflection', 'preference', 'outcome'] &&
+             isNonEmptyString(data.title, 1, 160) &&
+             isNonEmptyString(data.content, 1, 4000) &&
+             (!('selectedPath' in data) || isValidPathType(data.selectedPath)) &&
+             (!('confidenceLevel' in data) || (data.confidenceLevel is int && data.confidenceLevel >= 1 && data.confidenceLevel <= 5)) &&
+             isValidIsoDate(data.createdAt) &&
+             isValidIsoDate(data.updatedAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    function isValidConversation(data, userId, decisionId, conversationId) {
+      let allowedFields = [
+        'id', 'decisionId', 'uid', 'title', 'messages',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+      let requiredFields = [
+        'id', 'decisionId', 'uid', 'title', 'messages',
+        'createdAt', 'updatedAt', 'schemaVersion'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(requiredFields) &&
+             data.id == conversationId &&
+             data.decisionId == decisionId &&
+             data.uid == userId &&
+             isNonEmptyString(data.title, 1, 160) &&
+             isValidList(data.messages, 100) &&
+             isValidIsoDate(data.createdAt) &&
+             isValidIsoDate(data.updatedAt) &&
+             data.schemaVersion is int &&
+             data.schemaVersion >= 1;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid}/profile/{docId} {
+      allow read: if isOwner(uid) && docId == 'main';
+      allow create: if isOwner(uid) &&
+                       docId == 'main' &&
+                       uidMatchesOwner(uid) &&
+                       isValidProfile(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+                       docId == 'main' &&
+                       uidNotModified() &&
+                       createdAtUnchanged() &&
+                       isValidProfile(request.resource.data, uid);
+      allow delete: if isOwner(uid) && docId == 'main';
+    }
+
+    match /users/{uid}/decisions/{decisionId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                       uidMatchesOwner(uid) &&
+                       isValidDecision(request.resource.data, uid, decisionId);
+      allow update: if isOwner(uid) &&
+                       uidNotModified() &&
+                       createdAtUnchanged() &&
+                       isValidDecision(request.resource.data, uid, decisionId);
+      allow delete: if isOwner(uid);
+
+      match /scenarios/{scenarioId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidMatchesOwner(uid) &&
+                         isValidScenario(request.resource.data, uid, decisionId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         createdAtUnchanged() &&
+                         request.resource.data.decisionId == resource.data.decisionId &&
+                         isValidScenario(request.resource.data, uid, decisionId);
+        allow delete: if isOwner(uid);
+      }
+
+      match /branches/{branchId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidMatchesOwner(uid) &&
+                         isValidBranch(request.resource.data, uid, decisionId, branchId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         createdAtUnchanged() &&
+                         request.resource.data.decisionId == resource.data.decisionId &&
+                         isValidBranch(request.resource.data, uid, decisionId, branchId);
+        allow delete: if isOwner(uid);
+      }
+
+      match /journal/{entryId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidMatchesOwner(uid) &&
+                         isValidJournalEntry(request.resource.data, uid, decisionId, entryId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         createdAtUnchanged() &&
+                         request.resource.data.decisionId == resource.data.decisionId &&
+                         isValidJournalEntry(request.resource.data, uid, decisionId, entryId);
+        allow delete: if isOwner(uid);
+      }
+
+      match /conversations/{conversationId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         uidMatchesOwner(uid) &&
+                         isValidConversation(request.resource.data, uid, decisionId, conversationId);
+        allow update: if isOwner(uid) &&
+                         uidNotModified() &&
+                         createdAtUnchanged() &&
+                         request.resource.data.decisionId == resource.data.decisionId &&
+                         isValidConversation(request.resource.data, uid, decisionId, conversationId);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
