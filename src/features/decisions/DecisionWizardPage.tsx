@@ -293,13 +293,12 @@ export default function DecisionWizardPage() {
                 return (
                   <li key={label} className="flex items-center gap-2.5">
                     <CheckCircle2
-                      className={`h-4 w-4 shrink-0 ${
-                        done
-                          ? 'text-accent-emerald'
-                          : active
-                            ? 'text-accent-blue animate-pulse'
-                            : 'text-text-muted/40'
-                      }`}
+                      className={`h-4 w-4 shrink-0 ${done
+                        ? 'text-accent-emerald'
+                        : active
+                          ? 'text-accent-blue animate-pulse'
+                          : 'text-text-muted/40'
+                        }`}
                     />
                     <span className={active ? 'text-text-primary font-medium' : 'text-text-muted'}>
                       {label}
@@ -353,13 +352,12 @@ export default function DecisionWizardPage() {
                     setStep(stepNum);
                   }
                 }}
-                className={`rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-accent-blue/20 text-accent-blue font-medium border border-accent-blue/40'
-                    : stepNum < step
-                      ? 'bg-bg-surface text-text-secondary hover:text-text-primary'
-                      : 'text-text-muted'
-                }`}
+                className={`rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ${active
+                  ? 'bg-accent-blue/20 text-accent-blue font-medium border border-accent-blue/40'
+                  : stepNum < step
+                    ? 'bg-bg-surface text-text-secondary hover:text-text-primary'
+                    : 'text-text-muted'
+                  }`}
               >
                 {stepNum}. {label}
               </button>
